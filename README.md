@@ -143,6 +143,44 @@ Hexact = gcs.exactHamiltonian(H);
 
 These routines build full `2^N` objects and are intended only for small `N`.
 
+## Superposition GCS Extension
+
+The extension API keeps the original single-branch functions intact and adds a
+branch-superposition ansatz:
+
+```text
+|Psi> = U(y) V(M) sum_s c_s |phi_s>
+```
+
+with `theta` and `phi` stored as `ns x N` real arrays and complex amplitudes
+`c(ns,1)`. Local branch spinors are
+
+```text
+|phi_{s,k}> = cos(theta(s,k)) |up> + exp(i phi(s,k)) sin(theta(s,k)) |down>.
+```
+
+Main entry points:
+
+```matlab
+params = gcs.initSuperpositionParams(N, ns, "Mode", "productrandom", "Seed", 1);
+[Hbranch, S] = gcs.superpositionMatrices(params, H);
+E = gcs.superpositionEnergy(params, H);
+grad = gcs.superpositionGradient(params, H);
+metric = gcs.superpositionQGT(params, struct("Metric", "diag", "ReturnAs", "matrix"));
+result = gcs.optimizeSuperposition(H, params);
+```
+
+For the compatibility case `ns=1`, `phi=0`, and `theta=x`, use:
+
+```matlab
+params = gcs.initSuperpositionParams(N, 1, "FromSingleBranch", oldParams);
+```
+
+The production superposition evaluator remains product-factorized over local
+two-component spinor matrix elements. It does not build full `2^N` states or
+Kronecker-product operators; exact Hilbert-space checks remain confined to the
+test/debug utilities.
+
 ## Important Implementation Note
 
 For the stated entangler
@@ -173,4 +211,5 @@ the exact `y`-gradient and `y`-metric use the corresponding local Jacobian gener
 - Examples live in [`examples`](/D:/Dropbox/MATLAB/GCS%20Fast/examples)
   Includes a 1-D periodic transverse-field Ising example in [demo_tfim_1d_pbc.m](/D:/Dropbox/MATLAB/GCS%20Fast/examples/demo_tfim_1d_pbc.m)
 - Algorithm notes live in [`docs/algorithm.md`](/D:/Dropbox/MATLAB/GCS%20Fast/docs/algorithm.md)
+- Option reference lives in [`docs/options.md`](docs/options.md)
 - Tests live in [`tests`](/D:/Dropbox/MATLAB/GCS%20Fast/tests)
