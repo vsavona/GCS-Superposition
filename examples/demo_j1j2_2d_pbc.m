@@ -1,8 +1,8 @@
 addpath(fileparts(fileparts(mfilename('fullpath'))));
 
 rng(5);
-Nx = 6;
-Ny = 6;
+Nx = 4;
+Ny = 4;
 J1 = 1;
 J2 = 0.5;
 N = Nx * Ny;
@@ -34,7 +34,7 @@ result = gcs.optimize(H, params0, struct( ...
     'GradBackend', 'optimized', ...
     'UseParallel', true, ...
     'LearningRate', 0.1, ...
-    'MaxIter', 400, ...
+    'MaxIter', 300, ...
     'Verbose', true));
 
 fprintf('Initial energy      : %.12f\n', gcs.energy(params0, H));

@@ -1,8 +1,8 @@
 addpath(fileparts(fileparts(mfilename('fullpath'))));
 
 rng(5);
-Nx = 6;
-Ny = 6;
+Nx = 4;
+Ny = 4;
 J1 = 1;
 h1 = 3.044;
 N = Nx * Ny;
@@ -83,7 +83,7 @@ grid on;
 
 
 
-
+%%
 
 
 function A = square_lattice_first_neighbors(N, M, pbc)
