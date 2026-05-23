@@ -8,19 +8,21 @@ opts = gcs.private.mergeOptions(struct( ...
     "Cache", [], ...
     "BarrierKappa", 0, ...
     "GramTolerance", 1e-10, ...
-    "DebugTolerance", 1e-8), opts);
+    "DebugTolerance", 1e-8, ...
+    "useParallel", false), opts);
 
 if isempty(opts.Cache) || ~isfield(opts.Cache, "HBranch")
-    [E, cache] = gcs.superpositionEnergy(params, H);
+    [E, cache] = gcs.superpositionEnergy(params, H, struct("useParallel", opts.useParallel));
 else
     cache = opts.Cache;
     if ~isfield(cache, "energy") || ~isfield(cache, "norm")
-        [E, cache] = gcs.superpositionEnergy(params, H, struct("Cache", cache));
+        [E, cache] = gcs.superpositionEnergy(params, H, struct( ...
+            "Cache", cache, "useParallel", opts.useParallel));
     else
         E = cache.energy;
     end
 end
-cache = gcs.private.computeSuperpositionRawTables(cache, H);
+cache = gcs.private.computeSuperpositionRawTables(cache, H, struct("useParallel", opts.useParallel));
 
 ns = cache.ns;
 N = cache.N;
@@ -32,34 +34,38 @@ gradPhi = zeros(ns, N);
 gradY = zeros(N, 3);
 gradM = zeros(N);
 
-for r = 1:ns
-    hTheta = complex(zeros(1, N));
-    sTheta = complex(zeros(1, N));
-    hPhi = complex(zeros(1, N));
-    sPhi = complex(zeros(1, N));
-    for t = 1:ns
-        hTheta = hTheta + c(t) * gcs.private.evaluateHamiltonianBranchPairAllBraDerivativesFromRaw( ...
-            H, cache, r, t, "theta");
-        sTheta = sTheta + c(t) * gcs.private.superpositionOverlapAllBraDerivatives( ...
-            cache, r, t, "theta");
-        hPhi = hPhi + c(t) * gcs.private.evaluateHamiltonianBranchPairAllBraDerivativesFromRaw( ...
-            H, cache, r, t, "phi");
-        sPhi = sPhi + c(t) * gcs.private.superpositionOverlapAllBraDerivatives( ...
-            cache, r, t, "phi");
+if shouldUseParallel(opts, ns)
+    parfor r = 1:ns
+        [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r);
+        gradTheta(r, :) = thetaRow;
+        gradPhi(r, :) = phiRow;
     end
-    gradTheta(r, :) = 2 * real(conj(c(r)) * (hTheta - E * sTheta)) / normVal;
-    gradPhi(r, :) = 2 * real(conj(c(r)) * (hPhi - E * sPhi)) / normVal;
+else
+    for r = 1:ns
+        [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r);
+        gradTheta(r, :) = thetaRow;
+        gradPhi(r, :) = phiRow;
+    end
 end
 
 if N > 1
-    hZAll = complex(zeros(N));
-    sZAll = complex(zeros(N));
-    for s = 1:ns
-        for t = 1:ns
-            weight = conj(c(s)) * c(t);
-            hZAll = hZAll + weight * gcs.private.evaluateHamiltonianBranchPairAllBraZPairsFromRaw( ...
-                H, cache, s, t);
-            sZAll = sZAll + weight * gcs.private.superpositionOverlapAllBraZPairs(cache, s, t);
+    if shouldUseParallel(opts, ns)
+        hZSlices = complex(zeros(N, N, ns));
+        sZSlices = complex(zeros(N, N, ns));
+        parfor s = 1:ns
+            [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s);
+            hZSlices(:, :, s) = hZSlice;
+            sZSlices(:, :, s) = sZSlice;
+        end
+        hZAll = sum(hZSlices, 3);
+        sZAll = sum(sZSlices, 3);
+    else
+        hZAll = complex(zeros(N));
+        sZAll = complex(zeros(N));
+        for s = 1:ns
+            [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s);
+            hZAll = hZAll + hZSlice;
+            sZAll = sZAll + sZSlice;
         end
     end
     gradM = 2 * real((1i / 4) * (hZAll - E * sZAll)) / normVal;
@@ -74,7 +80,7 @@ for n = 1:N
                 continue;
             end
             Htilde = gcs.commutatorWithLocalPauli(H, n, cart);
-            hMat = branchMatrixForHamiltonian(Htilde, cache);
+            hMat = branchMatrixForHamiltonian(Htilde, cache, opts.useParallel);
             weighted = c' * hMat * c;
             contrib = coeff * (-1i * weighted / normVal);
             total = total + contrib;
@@ -96,14 +102,61 @@ if kappa ~= 0
 end
 end
 
-function Hmat = branchMatrixForHamiltonian(H, cache)
+function [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r)
+N = cache.N;
+hTheta = complex(zeros(1, N));
+sTheta = complex(zeros(1, N));
+hPhi = complex(zeros(1, N));
+sPhi = complex(zeros(1, N));
+for t = 1:cache.ns
+    hTheta = hTheta + c(t) * gcs.private.evaluateHamiltonianBranchPairAllBraDerivativesFromRaw( ...
+        H, cache, r, t, "theta");
+    sTheta = sTheta + c(t) * gcs.private.superpositionOverlapAllBraDerivatives( ...
+        cache, r, t, "theta");
+    hPhi = hPhi + c(t) * gcs.private.evaluateHamiltonianBranchPairAllBraDerivativesFromRaw( ...
+        H, cache, r, t, "phi");
+    sPhi = sPhi + c(t) * gcs.private.superpositionOverlapAllBraDerivatives( ...
+        cache, r, t, "phi");
+end
+thetaRow = 2 * real(conj(c(r)) * (hTheta - E * sTheta)) / normVal;
+phiRow = 2 * real(conj(c(r)) * (hPhi - E * sPhi)) / normVal;
+end
+
+function [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s)
+N = cache.N;
+hZSlice = complex(zeros(N));
+sZSlice = complex(zeros(N));
+for t = 1:cache.ns
+    weight = conj(c(s)) * c(t);
+    hZSlice = hZSlice + weight * gcs.private.evaluateHamiltonianBranchPairAllBraZPairsFromRaw( ...
+        H, cache, s, t);
+    sZSlice = sZSlice + weight * gcs.private.superpositionOverlapAllBraZPairs(cache, s, t);
+end
+end
+
+function Hmat = branchMatrixForHamiltonian(H, cache, useParallel)
 ns = cache.ns;
 Hmat = complex(zeros(ns));
-for s = 1:ns
-    for t = 1:ns
-        Hmat(s, t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
+if useParallel && ns > 1 && gcs.private.isParallelAvailable()
+    parfor s = 1:ns
+        row = complex(zeros(1, ns));
+        for t = 1:ns
+            row(t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
+        end
+        Hmat(s, :) = row;
+    end
+else
+    for s = 1:ns
+        for t = 1:ns
+            Hmat(s, t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
+        end
     end
 end
+end
+
+function tf = shouldUseParallel(opts, ns)
+tf = isfield(opts, "useParallel") && logical(opts.useParallel) ...
+    && ns > 1 && gcs.private.isParallelAvailable();
 end
 
 function grad = applyLogDetBarrierGradient(grad, cache, kappa, gramTolerance)

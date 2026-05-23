@@ -211,6 +211,7 @@ Struct options use lower-case field names:
 | `tolEnergy` | `1e-10` | Stop when outer energy change magnitude is below this tolerance and the nonlinear update is small. |
 | `tolStep` | `1e-8` | Stop when nonlinear update norm is below this tolerance and the energy change is small. |
 | `verbose` | `true` | If true, prints progress after every nonlinear inner step and every linear amplitude update, including `logdet(S)`. |
+| `useParallel` | `false` | If true and the Parallel Computing Toolbox is available, uses outer-branch `parfor` loops in the superposition raw-table, branch-matrix, gradient, and full-QGT block builders. |
 | `hotStop` | `false` | If true, opens a small key-listener window. Press `hotStopKey` in that window to request a graceful stop after the current nonlinear inner step; the current outer iteration still finishes the linear amplitude solve before returning. |
 | `hotStopKey` | `"q"` | Key listened for by the hot-stop window. Use `"escape"`, `"space"`, a character such as `"q"`, or `"any"` to stop on any key. |
 | `hotStopPollFcn` | `[]` | Optional function handle for programmatic stop requests. It is called as `pollFcn(state)` after inner and linear steps, where `state.outer`, `state.inner`, and `state.phase` describe the current point. Returning true triggers the same graceful hot-stop path. |

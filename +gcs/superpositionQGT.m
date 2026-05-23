@@ -10,14 +10,15 @@ opts = gcs.private.mergeOptions(struct( ...
     "Metric", "diag", ...
     "Damping", 0, ...
     "ReturnAs", "struct", ...
-    "Cache", []), opts);
+    "Cache", [], ...
+    "useParallel", false), opts);
 
 if isempty(opts.Cache)
     cache = gcs.private.precomputeSuperpositionCore(params);
 else
     cache = opts.Cache;
 end
-cache = gcs.private.computeSuperpositionRawTables(cache);
+cache = gcs.private.computeSuperpositionRawTables(cache, [], struct("useParallel", opts.useParallel));
 
 descs = parameterDescriptors(cache);
 P = numel(descs);
@@ -43,15 +44,15 @@ if metricMode == "full"
     shapeIdx = 1:nShape;
     yIdx = nShape + (1:nY);
     mIdx = nShape + nY + (1:size(pairData.pairs, 1));
-    preA(shapeIdx, yIdx) = buildShapeYABlock(cache);
+    preA(shapeIdx, yIdx) = buildShapeYABlock(cache, opts.useParallel);
     preMask(shapeIdx, yIdx) = true;
-    preA(yIdx, yIdx) = buildYYABlock(cache);
+    preA(yIdx, yIdx) = buildYYABlock(cache, opts.useParallel);
     preMask(yIdx, yIdx) = true;
-    preA(shapeIdx, mIdx) = buildShapeMABlock(cache, pairData);
+    preA(shapeIdx, mIdx) = buildShapeMABlock(cache, pairData, opts.useParallel);
     preMask(shapeIdx, mIdx) = true;
-    preA(yIdx, mIdx) = buildYMABlock(cache, pairData);
+    preA(yIdx, mIdx) = buildYMABlock(cache, pairData, opts.useParallel);
     preMask(yIdx, mIdx) = true;
-    preA(mIdx, mIdx) = buildMMABlock(cache, pairData);
+    preA(mIdx, mIdx) = buildMMABlock(cache, pairData, opts.useParallel);
     preMask(mIdx, mIdx) = true;
 end
 switch metricMode
@@ -236,6 +237,10 @@ function tf = isShape(desc)
 tf = desc.kind == "theta" || desc.kind == "phi";
 end
 
+function tf = shouldUseParallel(useParallel, ns)
+tf = logical(useParallel) && ns > 1 && gcs.private.isParallelAvailable();
+end
+
 function A = shapeShapeA(cache, left, right)
 c = cache.params.c(:);
 dLeft = struct("site", left.site, "kind", left.kind);
@@ -301,84 +306,144 @@ end
 A = total / 4;
 end
 
-function block = buildShapeMABlock(cache, pairData)
+function block = buildShapeMABlock(cache, pairData, useParallel)
 c = cache.params.c(:);
 ns = cache.ns;
 N = cache.N;
 nPairs = size(pairData.pairs, 1);
 block = complex(zeros(2 * ns * N, nPairs));
 
+thetaSlices = complex(zeros(N, nPairs, ns));
+phiSlices = complex(zeros(N, nPairs, ns));
+if shouldUseParallel(useParallel, ns)
+    parfor branch = 1:ns
+        [thetaRows, phiRows] = shapeMRowsForBranch(cache, pairData, c, branch);
+        thetaSlices(:, :, branch) = thetaRows;
+        phiSlices(:, :, branch) = phiRows;
+    end
+else
+    for branch = 1:ns
+        [thetaRows, phiRows] = shapeMRowsForBranch(cache, pairData, c, branch);
+        thetaSlices(:, :, branch) = thetaRows;
+        phiSlices(:, :, branch) = phiRows;
+    end
+end
+
 for branch = 1:ns
-    for ketBranch = 1:ns
-        weight = (-1i / 4) * conj(c(branch)) * c(ketBranch);
-        if weight == 0
-            continue;
-        end
-        thetaVals = derivativeZPairOverlapRows(cache, branch, ketBranch, "theta", pairData);
-        phiVals = derivativeZPairOverlapRows(cache, branch, ketBranch, "phi", pairData);
-        for site = 1:N
-            thetaRow = (site - 1) * ns + branch;
-            phiRow = ns * N + thetaRow;
-            block(thetaRow, :) = block(thetaRow, :) + weight * thetaVals(site, :);
-            block(phiRow, :) = block(phiRow, :) + weight * phiVals(site, :);
-        end
+    for site = 1:N
+        thetaRow = (site - 1) * ns + branch;
+        phiRow = ns * N + thetaRow;
+        block(thetaRow, :) = thetaSlices(site, :, branch);
+        block(phiRow, :) = phiSlices(site, :, branch);
     end
 end
 end
 
-function block = buildShapeYABlock(cache)
+function [thetaRows, phiRows] = shapeMRowsForBranch(cache, pairData, c, branch)
+N = cache.N;
+nPairs = size(pairData.pairs, 1);
+thetaRows = complex(zeros(N, nPairs));
+phiRows = complex(zeros(N, nPairs));
+for ketBranch = 1:cache.ns
+    weight = (-1i / 4) * conj(c(branch)) * c(ketBranch);
+    if weight == 0
+        continue;
+    end
+    thetaRows = thetaRows + weight * derivativeZPairOverlapRows(cache, branch, ketBranch, "theta", pairData);
+    phiRows = phiRows + weight * derivativeZPairOverlapRows(cache, branch, ketBranch, "phi", pairData);
+end
+end
+
+function block = buildShapeYABlock(cache, useParallel)
 c = cache.params.c(:);
 ns = cache.ns;
 N = cache.N;
 nY = 3 * N;
 block = complex(zeros(2 * ns * N, nY));
 
+thetaSlices = complex(zeros(N, nY, ns));
+phiSlices = complex(zeros(N, nY, ns));
+if shouldUseParallel(useParallel, ns)
+    parfor branch = 1:ns
+        [thetaRows, phiRows] = shapeYRowsForBranch(cache, c, branch);
+        thetaSlices(:, :, branch) = thetaRows;
+        phiSlices(:, :, branch) = phiRows;
+    end
+else
+    for branch = 1:ns
+        [thetaRows, phiRows] = shapeYRowsForBranch(cache, c, branch);
+        thetaSlices(:, :, branch) = thetaRows;
+        phiSlices(:, :, branch) = phiRows;
+    end
+end
+
 for branch = 1:ns
-    for ketBranch = 1:ns
-        weight = -1i * conj(c(branch)) * c(ketBranch);
-        if weight == 0
-            continue;
-        end
-        thetaVals = derivativeYRows(cache, branch, ketBranch, "theta");
-        phiVals = derivativeYRows(cache, branch, ketBranch, "phi");
-        for site = 1:N
-            thetaRow = (site - 1) * ns + branch;
-            phiRow = ns * N + thetaRow;
-            block(thetaRow, :) = block(thetaRow, :) + weight * thetaVals(site, :);
-            block(phiRow, :) = block(phiRow, :) + weight * phiVals(site, :);
-        end
+    for site = 1:N
+        thetaRow = (site - 1) * ns + branch;
+        phiRow = ns * N + thetaRow;
+        block(thetaRow, :) = thetaSlices(site, :, branch);
+        block(phiRow, :) = phiSlices(site, :, branch);
     end
 end
 end
 
-function block = buildYYABlock(cache)
+function [thetaRows, phiRows] = shapeYRowsForBranch(cache, c, branch)
+N = cache.N;
+nY = 3 * N;
+thetaRows = complex(zeros(N, nY));
+phiRows = complex(zeros(N, nY));
+for ketBranch = 1:cache.ns
+    weight = -1i * conj(c(branch)) * c(ketBranch);
+    if weight == 0
+        continue;
+    end
+    thetaRows = thetaRows + weight * derivativeYRows(cache, branch, ketBranch, "theta");
+    phiRows = phiRows + weight * derivativeYRows(cache, branch, ketBranch, "phi");
+end
+end
+
+function block = buildYYABlock(cache, useParallel)
 c = cache.params.c(:);
 N = cache.N;
-block = complex(zeros(3 * N));
-for s = 1:cache.ns
-    for t = 1:cache.ns
-        weight = conj(c(s)) * c(t);
-        if weight == 0
-            continue;
-        end
-        branchBlock = complex(zeros(3 * N));
-        for n = 1:N
-            genN = squeeze(cache.yGenerators(n, :, :));
-            rowIdx = [n, N + n, 2 * N + n];
-            for m = 1:N
-                cartBlock = complex(zeros(3));
-                for a = 1:3
-                    for b = 1:3
-                        cartBlock(a, b) = twoCartesian(cache, s, t, n, a, m, b);
-                    end
-                end
-                genM = squeeze(cache.yGenerators(m, :, :));
-                colIdx = [m, N + m, 2 * N + m];
-                branchBlock(rowIdx, colIdx) = genN * cartBlock * genM.';
-            end
-        end
-        block = block + weight * branchBlock;
+ns = cache.ns;
+blockSlices = complex(zeros(3 * N, 3 * N, ns));
+if shouldUseParallel(useParallel, ns)
+    parfor s = 1:ns
+        blockSlices(:, :, s) = yyABlockForBranch(cache, c, s);
     end
+else
+    for s = 1:ns
+        blockSlices(:, :, s) = yyABlockForBranch(cache, c, s);
+    end
+end
+block = sum(blockSlices, 3);
+end
+
+function branchBlock = yyABlockForBranch(cache, c, s)
+N = cache.N;
+branchBlock = complex(zeros(3 * N));
+for t = 1:cache.ns
+    weight = conj(c(s)) * c(t);
+    if weight == 0
+        continue;
+    end
+    ketBlock = complex(zeros(3 * N));
+    for n = 1:N
+        genN = squeeze(cache.yGenerators(n, :, :));
+        rowIdx = [n, N + n, 2 * N + n];
+        for m = 1:N
+            cartBlock = complex(zeros(3));
+            for a = 1:3
+                for b = 1:3
+                    cartBlock(a, b) = twoCartesian(cache, s, t, n, a, m, b);
+                end
+            end
+            genM = squeeze(cache.yGenerators(m, :, :));
+            colIdx = [m, N + m, 2 * N + m];
+            ketBlock(rowIdx, colIdx) = genN * cartBlock * genM.';
+        end
+    end
+    branchBlock = branchBlock + weight * ketBlock;
 end
 end
 
@@ -492,18 +557,32 @@ for site = 1:N
 end
 end
 
-function block = buildMMABlock(cache, pairData)
+function block = buildMMABlock(cache, pairData, useParallel)
 c = cache.params.c(:);
 nPairs = size(pairData.pairs, 1);
-block = complex(zeros(nPairs));
-for s = 1:cache.ns
-    for t = 1:cache.ns
-        weight = conj(c(s)) * c(t) / 16;
-        if weight == 0
-            continue;
-        end
-        block = block + weight * zPairOverlapBlock(cache, s, t, pairData);
+ns = cache.ns;
+blockSlices = complex(zeros(nPairs, nPairs, ns));
+if shouldUseParallel(useParallel, ns)
+    parfor s = 1:ns
+        blockSlices(:, :, s) = mMABlockForBranch(cache, pairData, c, s);
     end
+else
+    for s = 1:ns
+        blockSlices(:, :, s) = mMABlockForBranch(cache, pairData, c, s);
+    end
+end
+block = sum(blockSlices, 3);
+end
+
+function branchBlock = mMABlockForBranch(cache, pairData, c, s)
+nPairs = size(pairData.pairs, 1);
+branchBlock = complex(zeros(nPairs));
+for t = 1:cache.ns
+    weight = conj(c(s)) * c(t) / 16;
+    if weight == 0
+        continue;
+    end
+    branchBlock = branchBlock + weight * zPairOverlapBlock(cache, s, t, pairData);
 end
 end
 
@@ -558,52 +637,67 @@ for i = 1:nPairs
 end
 end
 
-function block = buildYMABlock(cache, pairData)
+function block = buildYMABlock(cache, pairData, useParallel)
 c = cache.params.c(:);
 N = cache.N;
 nPairs = size(pairData.pairs, 1);
-pairLinear = sub2ind([N, N], pairData.pairs(:, 1), pairData.pairs(:, 2));
-block = complex(zeros(3 * N, nPairs));
+ns = cache.ns;
+blockSlices = complex(zeros(3 * N, nPairs, ns));
+if shouldUseParallel(useParallel, ns)
+    parfor s = 1:ns
+        blockSlices(:, :, s) = yMABlockForBranch(cache, pairData, c, s);
+    end
+else
+    for s = 1:ns
+        blockSlices(:, :, s) = yMABlockForBranch(cache, pairData, c, s);
+    end
+end
+block = sum(blockSlices, 3);
+end
 
-for s = 1:cache.ns
-    for t = 1:cache.ns
-        weight = conj(c(s)) * c(t);
-        if weight == 0
-            continue;
-        end
-        [A, B, P, Q] = branchFactors(cache, s, t);
-        for site = 1:N
-            for component = 1:3
-                pairTable = complex(zeros(N));
-                usedFallback = false;
-                for cart = 1:3
-                    coeff = cache.yGenerators(site, component, cart);
-                    if abs(coeff) < 1e-14
+function branchBlock = yMABlockForBranch(cache, pairData, c, s)
+N = cache.N;
+nPairs = size(pairData.pairs, 1);
+pairLinear = sub2ind([N, N], pairData.pairs(:, 1), pairData.pairs(:, 2));
+branchBlock = complex(zeros(3 * N, nPairs));
+
+for t = 1:cache.ns
+    weight = conj(c(s)) * c(t);
+    if weight == 0
+        continue;
+    end
+    [A, B, P, Q] = branchFactors(cache, s, t);
+    for site = 1:N
+        for component = 1:3
+            pairTable = complex(zeros(N));
+            usedFallback = false;
+            for cart = 1:3
+                coeff = cache.yGenerators(site, component, cart);
+                if abs(coeff) < 1e-14
+                    continue;
+                end
+                opIdx = gcs.private.opIndex(cart);
+                for aIdx = 1:3
+                    raw = cache.oneRaw(s, t, site, aIdx);
+                    prefactor = coeff * cache.R(site, opIdx, aIdx) * raw;
+                    if prefactor == 0
                         continue;
                     end
-                    opIdx = gcs.private.opIndex(cart);
-                    for aIdx = 1:3
-                        raw = cache.oneRaw(s, t, site, aIdx);
-                        prefactor = coeff * cache.R(site, opIdx, aIdx) * raw;
-                        if prefactor == 0
-                            continue;
-                        end
-                        [oldLocal, newLocal] = oneLocalKetZReplacement(cache, A, B, P, Q, site, aIdx);
-                        if any(abs(oldLocal) < 1e-12)
-                            pairTable = scalarYMRow(cache, s, t, site, component, pairData);
-                            usedFallback = true;
-                            break;
-                        end
-                        ratio = newLocal ./ oldLocal;
-                        pairTable = pairTable + prefactor * (ratio * ratio.');
-                    end
-                    if usedFallback
+                    [oldLocal, newLocal] = oneLocalKetZReplacement(cache, A, B, P, Q, site, aIdx);
+                    if any(abs(oldLocal) < 1e-12)
+                        pairTable = scalarYMRow(cache, s, t, site, component, pairData);
+                        usedFallback = true;
                         break;
                     end
+                    ratio = newLocal ./ oldLocal;
+                    pairTable = pairTable + prefactor * (ratio * ratio.');
                 end
-                row = site + (component - 1) * N;
-                block(row, :) = block(row, :) + (weight / 4) * pairTable(pairLinear).';
+                if usedFallback
+                    break;
+                end
             end
+            row = site + (component - 1) * N;
+            branchBlock(row, :) = branchBlock(row, :) + (weight / 4) * pairTable(pairLinear).';
         end
     end
 end
