@@ -8,21 +8,19 @@ opts = gcs.private.mergeOptions(struct( ...
     "Cache", [], ...
     "BarrierKappa", 0, ...
     "GramTolerance", 1e-10, ...
-    "DebugTolerance", 1e-8, ...
-    "useParallel", false), opts);
+    "DebugTolerance", 1e-8), opts);
 
 if isempty(opts.Cache) || ~isfield(opts.Cache, "HBranch")
-    [E, cache] = gcs.superpositionEnergy(params, H, struct("useParallel", opts.useParallel));
+    [E, cache] = gcs.superpositionEnergy(params, H);
 else
     cache = opts.Cache;
     if ~isfield(cache, "energy") || ~isfield(cache, "norm")
-        [E, cache] = gcs.superpositionEnergy(params, H, struct( ...
-            "Cache", cache, "useParallel", opts.useParallel));
+        [E, cache] = gcs.superpositionEnergy(params, H, struct("Cache", cache));
     else
         E = cache.energy;
     end
 end
-cache = gcs.private.computeSuperpositionRawTables(cache, H, struct("useParallel", opts.useParallel));
+cache = gcs.private.computeSuperpositionRawTables(cache, H);
 
 ns = cache.ns;
 N = cache.N;
@@ -34,39 +32,19 @@ gradPhi = zeros(ns, N);
 gradY = zeros(N, 3);
 gradM = zeros(N);
 
-if shouldUseParallel(opts, ns)
-    parfor r = 1:ns
-        [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r);
-        gradTheta(r, :) = thetaRow;
-        gradPhi(r, :) = phiRow;
-    end
-else
-    for r = 1:ns
-        [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r);
-        gradTheta(r, :) = thetaRow;
-        gradPhi(r, :) = phiRow;
-    end
+for r = 1:ns
+    [thetaRow, phiRow] = branchShapeGradientRows(H, cache, c, E, normVal, r);
+    gradTheta(r, :) = thetaRow;
+    gradPhi(r, :) = phiRow;
 end
 
 if N > 1
-    if shouldUseParallel(opts, ns)
-        hZSlices = complex(zeros(N, N, ns));
-        sZSlices = complex(zeros(N, N, ns));
-        parfor s = 1:ns
-            [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s);
-            hZSlices(:, :, s) = hZSlice;
-            sZSlices(:, :, s) = sZSlice;
-        end
-        hZAll = sum(hZSlices, 3);
-        sZAll = sum(sZSlices, 3);
-    else
-        hZAll = complex(zeros(N));
-        sZAll = complex(zeros(N));
-        for s = 1:ns
-            [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s);
-            hZAll = hZAll + hZSlice;
-            sZAll = sZAll + sZSlice;
-        end
+    hZAll = complex(zeros(N));
+    sZAll = complex(zeros(N));
+    for s = 1:ns
+        [hZSlice, sZSlice] = zGradientSlices(H, cache, c, s);
+        hZAll = hZAll + hZSlice;
+        sZAll = sZAll + sZSlice;
     end
     gradM = 2 * real((1i / 4) * (hZAll - E * sZAll)) / normVal;
 end
@@ -80,7 +58,7 @@ for n = 1:N
                 continue;
             end
             Htilde = gcs.commutatorWithLocalPauli(H, n, cart);
-            hMat = branchMatrixForHamiltonian(Htilde, cache, opts.useParallel);
+            hMat = branchMatrixForHamiltonian(Htilde, cache);
             weighted = c' * hMat * c;
             contrib = coeff * (-1i * weighted / normVal);
             total = total + contrib;
@@ -134,29 +112,14 @@ for t = 1:cache.ns
 end
 end
 
-function Hmat = branchMatrixForHamiltonian(H, cache, useParallel)
+function Hmat = branchMatrixForHamiltonian(H, cache)
 ns = cache.ns;
 Hmat = complex(zeros(ns));
-if useParallel && ns > 1 && gcs.private.isParallelAvailable()
-    parfor s = 1:ns
-        row = complex(zeros(1, ns));
-        for t = 1:ns
-            row(t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
-        end
-        Hmat(s, :) = row;
-    end
-else
-    for s = 1:ns
-        for t = 1:ns
-            Hmat(s, t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
-        end
+for s = 1:ns
+    for t = 1:ns
+        Hmat(s, t) = gcs.private.evaluateHamiltonianBranchPairFromRaw(H, cache, s, t);
     end
 end
-end
-
-function tf = shouldUseParallel(opts, ns)
-tf = isfield(opts, "useParallel") && logical(opts.useParallel) ...
-    && ns > 1 && gcs.private.isParallelAvailable();
 end
 
 function grad = applyLogDetBarrierGradient(grad, cache, kappa, gramTolerance)

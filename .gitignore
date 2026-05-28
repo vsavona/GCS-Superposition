@@ -23,3 +23,6 @@ Thumbs.db
 .vscode/
 .idea/
 "@ | Set-Content -Encoding UTF8 .gitignore
+
+# Other
+examples/tfimexact.m

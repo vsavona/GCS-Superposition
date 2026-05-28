@@ -4,8 +4,7 @@ function [E, cache] = superpositionEnergy(params, H, opts)
 if nargin < 3
     opts = struct();
 end
-opts = gcs.private.mergeOptions(struct("Cache", [], "UseHermiticity", true, ...
-    "useParallel", false), opts);
+opts = gcs.private.mergeOptions(struct("Cache", [], "UseHermiticity", true), opts);
 
 if isempty(opts.Cache) || ~isfield(opts.Cache, "HBranch")
     [Hmat, S, cache] = gcs.superpositionMatrices(params, H, opts);
