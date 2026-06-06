@@ -72,7 +72,8 @@ Struct options:
 | Option | Default | Description |
 | --- | ---: | --- |
 | `Metric` | `"diag"` | Metric mode: `"diag"`, `"blockdiag"`, or `"full"`. |
-| `Damping` | `0` | Diagonal regularization added when returning matrices or solving natural-gradient systems. |
+| `Damping` | `0` | Diagonal regularization added when returning matrices and when `SolveMethod="regularized"`. Ignored by the `pinv` solver. |
+| `SolveMethod` | `"regularized"` | Solver used when `ReturnAs="solver"`: `"regularized"` solves the damped system with backslash; `"pinv"` uses MATLAB `pinv` on the undamped metric. |
 | `ReturnAs` | `"struct"` | Return format: `"struct"`, `"matrix"`, or `"solver"`. |
 | `Cache` | `[]` | Reuse a compatible core/raw-table cache. |
 | `UseParallel` | `false` | Allows supported block construction to use `parfor` when available. |
@@ -87,7 +88,8 @@ Struct options:
 | `Metric` | `"diag"` | QGT metric mode for natural-gradient steps: `"diag"`, `"blockdiag"`, or `"full"`. |
 | `MaxIter` | `200` | Maximum number of optimization iterations. |
 | `LearningRate` | `0.1` | Initial step size for each iteration. |
-| `Damping` | `1e-6` | Diagonal regularization passed to `gcs.qgt`. |
+| `Damping` | `1e-6` | Diagonal regularization passed to `gcs.qgt` for regularized natural-gradient solves. Ignored when `SolveMethod="pinv"`. |
+| `SolveMethod` | `"regularized"` | Natural-gradient solve method passed to `gcs.qgt`: `"regularized"` or `"pinv"`. |
 | `GradMode` | `"cached"` | Gradient mode passed to `gcs.gradient`. |
 | `GradBackend` | `"optimized"` | Cached gradient backend passed to `gcs.gradient`. |
 | `TolGrad` | `1e-8` | Stop when the packed gradient norm falls below this tolerance. |
@@ -164,7 +166,8 @@ Struct options:
 | Option | Default | Description |
 | --- | ---: | --- |
 | `Metric` | `"diag"` | Nonlinear metric mode: `"diag"`, `"blockdiag"`, or `"full"`. Amplitude blocks are not included. |
-| `Damping` | `0` | Diagonal regularization added when returning matrices or solving natural-gradient systems. |
+| `Damping` | `0` | Diagonal regularization added when returning matrices and when `SolveMethod="regularized"`. Ignored by the `pinv` solver. |
+| `SolveMethod` | `"regularized"` | Solver used when `ReturnAs="solver"`: `"regularized"` solves the damped system with backslash; `"pinv"` uses MATLAB `pinv` on the undamped nonlinear metric. |
 | `ReturnAs` | `"struct"` | Return format: `"struct"`, `"matrix"`, or `"solver"`. |
 | `Cache` | `[]` | Reuse a compatible superposition cache. |
 
@@ -200,10 +203,12 @@ Struct options use lower-case field names:
 | `nNG` | `1` | Number of fixed-amplitude nonlinear natural-gradient steps per outer iteration. |
 | `eta` | `0.1` | Initial nonlinear step size. |
 | `metricMode` | `"diag"` | Metric mode passed to `gcs.superpositionQGT`: `"diag"`, `"blockdiag"`, or `"full"`. |
-| `metricRegularization` | `1e-6` | Diagonal regularization used in nonlinear metric solves. |
+| `metricRegularization` | `1e-6` | Diagonal regularization used in regularized nonlinear metric solves. Ignored when `metricSolveMethod="pinv"`. |
+| `metricSolveMethod` | `"regularized"` | Nonlinear natural-gradient solve method passed to `gcs.superpositionQGT`: `"regularized"` or `"pinv"`. |
 | `gramTolerance` | `1e-10` | Positive-definiteness tolerance for branch Gram Cholesky checks. |
 | `eigTolerance` | `1e-10` | Accepted for amplitude-eigensolver configuration; currently reserved for future eigensolver tolerance handling. |
 | `lineSearch` | `true` | If true, backtracks nonlinear steps until the fixed-amplitude objective decreases and `S` remains positive definite. |
+| `lineSearchObjective` | `"fixedC"` | Nonlinear line-search objective. `"fixedC"` preserves the original fixed-amplitude objective and outer linear amplitude update; `"profiledC"` first profiles the current amplitudes if needed, solves the trial generalized eigenproblem during nonlinear line search, accepts using the reoptimized Rayleigh-Ritz objective with the existing log-det barrier when enabled, and skips the separate outer linear step. |
 | `lineSearchFactor` | `0.5` | Multiplicative backtracking factor for `eta`. |
 | `minEta` | `1e-8` | Smallest nonlinear step size allowed during backtracking. |
 | `barrierKappa` | `0` | Default log-determinant barrier strength. |

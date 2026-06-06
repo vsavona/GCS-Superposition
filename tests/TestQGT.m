@@ -68,5 +68,22 @@ classdef TestQGT < matlab.unittest.TestCase
 
             testCase.verifyEqual(Gparallel, Gserial, 'AbsTol', 1e-12);
         end
+
+        function testPinvSolverMatchesMoorePenroseDirection(testCase)
+            [H, params] = gcsTestProblem(3, 44);
+            grad = gcs.gradient(params, H);
+            G = full(gcs.qgt(params, struct( ...
+                'Metric', 'full', 'ReturnAs', 'matrix', 'Damping', 0)));
+
+            solver = gcs.qgt(params, struct( ...
+                'Metric', 'full', ...
+                'ReturnAs', 'solver', ...
+                'SolveMethod', 'pinv', ...
+                'Damping', 1e3));
+            step = solver(grad);
+
+            expected = -pinv(G) * gcs.packParams(grad);
+            testCase.verifyEqual(gcs.packParams(step), expected, 'AbsTol', 1e-9);
+        end
     end
 end

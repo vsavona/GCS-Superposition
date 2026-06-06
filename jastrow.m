@@ -1,50 +1,85 @@
+
 addpath(fileparts(fileparts(mfilename('fullpath'))));
 
 rng(5);
 Nx = 4;
 Ny = 4;
 J1 = 1;
-h1 = -3;
+J2 = 0.5;
 N = Nx * Ny;
 ns = 1;
 
 % Generate the adjacency matrix
 A = square_lattice_first_neighbors(Nx, Ny, 1);
+B = square_lattice_second_neighbors(Nx, Ny, 1);
 
-W_xx = zeros(N);
-W_yy = zeros(N);
-W_zz = J1 .* A;
+W_xx = J1 .* A + J2 .* B;
+W_yy = J1 .* A + J2 .* B;
+W_zz = J1 .* A + J2 .* B;
 
-h_x = h1 .* ones(N,1);
+h_x = zeros(N,1);
 h_y = zeros(N,1);
 h_z = zeros(N,1);
 
 H = gcs.makeHamiltonian(W_xx, W_yy, W_zz, h_x, h_y, h_z);
 
-K0 = 0.05;
-
 opts = struct();
-opts.MaxIter = 200;
-opts.NumSamples = 100000;
-opts.BurnInSweeps = 20000;
-opts.SweepsBetweenSamples = 4;
-opts.StepSize = 0.01;
+opts.MaxIter = 100;
+opts.NumSamples = 10000;
+opts.BurnInSweeps = 1000;
+opts.SweepsBetweenSamples = 2;
+opts.StepSize = 0.02;
 opts.DiagShift = 0.001;
-opts.MaxUpdateNorm = 0.2;
-opts.InitialScale = 0;
-opts.InitialA = zeros(N,1);
-opts.InitialJ = -K0 * full(A);
-opts.ComplexParameters = false;
+opts.InitialScale = 1e-4;
+opts.ComplexParameters = true;
 opts.Verbose = true;
 opts.Seed = 1;
+opts.MaxUpdateNorm = 1;
+
+
+
+
+% J1J2 initial parameters
+K1 = 0.01;
+K2 = 0.00 * (J2 / max(J1, eps));
+A1 = square_lattice_first_neighbors(Nx, Ny, 1);
+A2 = square_lattice_second_neighbors(Nx, Ny, 1);
+bondsJ1 = adjacencyToBondList(A1);
+bondsJ2 = adjacencyToBondList(A2);
+eta = zeros(N,1);
+opts.PairMoveProbJ1 = 0.45;
+opts.PairMoveProbJ2 = 0.45;
+opts.PairMoveProbRandom = 0.10;
+
+for x = 1:Nx
+    for y = 1:Ny
+        site = x + (y-1)*Nx;   % MATLAB column-major indexing
+        eta(site) = (-1)^(x + y);
+    end
+end
+
+opts.InitialA = 1i * pi/4 * eta;
+opts.InitialJ = -K1 * full(A1);% + K2 * full(A2);
+% opts.InitialA = res.a;
+% opts.InitialJ = res.J;
+opts.ComplexParameters = true;
+opts.bondsJ1 = bondsJ1;
+opts.bondsJ2 = bondsJ2;
+
+
+
+
+
+
+
 
 res = spinJastrowVMC(H, opts);
 
 fprintf("Final variational energy: %.12f\n", res.energy);
 
 figure;
-% plot(res.history.energy, "LineWidth", 1.5);
-plot(abs(res.history.energy-exactGround)./abs(exactGround), "LineWidth", 1.5);
+plot(res.history.energy, "LineWidth", 1.5);
+% plot(abs(res.history.energy-exactGround)./abs(exactGround), "LineWidth", 1.5);
 xlabel("Iteration");
 ylabel("Energy");
 grid on;
@@ -123,4 +158,12 @@ function A_nn = square_lattice_second_neighbors(N, M, pbc)
     
     % 3. Construct the 2D second-neighbor lattice using the Kronecker product
     A_nn = kron(A_M, A_N);
+end
+
+
+function bonds = adjacencyToBondList(A)
+
+    A = triu(spones(A), 1);
+    [i, j] = find(A);
+    bonds = [i, j];
 end

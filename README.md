@@ -120,6 +120,10 @@ Natural-gradient steps support three metric options:
 zero for the reduced real `x` parametrization, so it is left empty in the sparse
 full metric.
 
+Natural-gradient directions default to a damped linear solve. Set
+`SolveMethod="pinv"` in `gcs.qgt` or `gcs.optimize` to use MATLAB's
+Moore-Penrose pseudo-inverse on the undamped metric instead.
+
 ## Gradient Backend Selection
 
 The cached analytic gradient supports two backends:
@@ -169,6 +173,18 @@ grad = gcs.superpositionGradient(params, H);
 metric = gcs.superpositionQGT(params, struct("Metric", "diag", "ReturnAs", "matrix"));
 result = gcs.optimizeSuperposition(H, params);
 ```
+
+For the nonlinear natural-gradient direction, `gcs.superpositionQGT` accepts
+`SolveMethod="pinv"`, and `gcs.optimizeSuperposition` exposes the same choice as
+`metricSolveMethod="pinv"`.
+
+By default, superposition line search keeps the current amplitudes fixed while
+testing nonlinear steps. Set `lineSearchObjective="profiledC"` to test each
+trial step with Rayleigh-Ritz reoptimized amplitudes instead. If the log-det
+barrier is enabled, the profiled line search includes that same barrier term.
+In this mode the current amplitudes are profiled before nonlinear steps when
+needed, and the separate outer linear amplitude step is skipped because
+accepted nonlinear steps already carry optimized branch coefficients.
 
 For the compatibility case `ns=1`, `phi=0`, and `theta=x`, use:
 

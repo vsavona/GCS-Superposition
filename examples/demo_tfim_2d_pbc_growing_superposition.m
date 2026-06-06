@@ -8,9 +8,9 @@ rng(5);
 Nx = 6;
 Ny = 6;
 J1 = 1;
-h1 = 3;
+h1 = -3;
 N = Nx * Ny;
-nsMax = 16;
+nsMax = 8;
 
 % Generate the adjacency matrix
 A = square_lattice_first_neighbors(Nx, Ny, 1);
@@ -26,22 +26,26 @@ h_z = zeros(N,1);
 H = gcs.makeHamiltonian(W_xx, W_yy, W_zz, h_x, h_y, h_z);
 
 % Growth and optimization controls.
-smallCoeff = 1e-2;
-newThetaScale = 1e-2;
-newPhiScale = 1e-2;
-nOuterSchedule = 10.*ones(1,nsMax);
-nNGSchedule = 20.*ones(1,nsMax);
+smallCoeff = 2e-2;
+newThetaScale = 2e-2;
+newPhiScale = 2e-2;
+nOuterSchedule = 200 .* ones(1,nsMax);
+% nOuterSchedule(2) = 200;
+nNGSchedule = ones(1,nsMax);
+% nNGSchedule(2) = 2;
 
 opt = struct( ...
     "nOuter", nOuterSchedule(1), ...
     "nNG", nNGSchedule(1), ...
     "eta", 0.1, ...
     "metricMode", "full", ...
-    "metricRegularization", 1e-7, ...
+    "metricRegularization", 1e-4, ...
+    "solveMethod", "regularization", ...
     "gramTolerance", 1e-10, ...
     "lineSearch", true, ...
+    "lineSearchObjective", "profiledC", ...
     "barrierKappa", 1e-1, ...
-    "barrierSchedule", [0.1 0.001 0.001 0.001 0.001 0.001 0.001 0.001], ...
+    "barrierSchedule", logspace(-1,-5,100), ...
     "hotStop", true, ...
     "hotStopKey", "q", ...
     "verbose", true);
@@ -56,7 +60,9 @@ fprintf("\nGrowing superposition GCS from ns=1 to ns=%d\n", nsMax);
 params = initialSingleBranchParams(N);
 for ns = 1:nsMax
     if ns > 1
-        params = addSmallBranch(results{ns - 1}.params, smallCoeff, ...
+        % params = addSmallBranch(results{ns - 1}.params, smallCoeff, ...
+        %     newThetaScale, newPhiScale);
+        params = cloneLargestBranch(results{ns - 1}.params, ...
             newThetaScale, newPhiScale);
     end
 
@@ -72,6 +78,7 @@ for ns = 1:nsMax
     results{ns} = gcs.optimizeSuperposition(H, params, optNs);
     optimizedEnergy(ns) = results{ns}.energy;
     lastNs = ns;
+    save('tfim.mat',"results")
 
     fprintf("Optimized energy for ns=%d: %.12f\n", ns, optimizedEnergy(ns));
     if results{ns}.exitFlag == "hotStop"
@@ -144,6 +151,55 @@ params = gcs.initSuperpositionParams(N, nsNew, ...
     "c", c, ...
     "y", prevParams.y, ...
     "M", prevParams.M);
+end
+
+function params = cloneLargestBranch(prevParams, thetaScale, phiScale)
+    % Get dimensions of the current ansatz parameters
+    [nsOld, N] = size(prevParams.theta);
+    nsNew = nsOld + 1;
+    
+    % Preallocate new parameter arrays
+    theta = zeros(nsNew, N);
+    phi = zeros(nsNew, N);
+    
+    % Carry over previous theta and phi parameters
+    theta(1:nsOld, :) = pi + prevParams.theta;
+    phi(1:nsOld, :) = prevParams.phi;
+    
+    % Extract current coefficients
+    oldCoeff = prevParams.c(:);
+    
+    % 1. Find the branch with the largest |c|
+    [~, maxIdx] = max(abs(oldCoeff));
+    
+    % 2. Copy theta, phi, and c into the new branch
+    theta(nsNew, :) = prevParams.theta(maxIdx, :);
+    phi(nsNew, :) = prevParams.phi(maxIdx, :);
+    c = [oldCoeff; oldCoeff(maxIdx)];
+    
+    % 3. Generate the random small perturbations
+    dTheta = thetaScale * randn(1, N);
+    dPhi = phiScale * randn(1, N);
+    
+    % 4. Add the perturbation to the new cloned branch
+    theta(nsNew, :) = theta(nsNew, :) + dTheta;
+    phi(nsNew, :) = phi(nsNew, :) + dPhi;
+    
+    % 5. Add the same perturbation (opposite sign) to the original branch
+    theta(maxIdx, :) = theta(maxIdx, :) - dTheta;
+    phi(maxIdx, :) = phi(maxIdx, :) - dPhi;
+    
+    % Note: Re-normalizing the coefficient vector to ensure numerical stability 
+    % and maintain a valid quantum state norm after duplicating a branch coefficient.
+    c = c / max(norm(c), eps);
+    
+    % Initialize and return the new parameter structure
+    params = gcs.initSuperpositionParams(N, nsNew, ...
+        "Theta", theta, ...
+        "Phi", phi, ...
+        "c", c, ...
+        "y", prevParams.y, ...
+        "M", prevParams.M);
 end
 
 %%

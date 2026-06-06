@@ -5,6 +5,7 @@ opts.Metric = "diag";
 opts.MaxIter = 200;
 opts.LearningRate = 0.1;
 opts.Damping = 1e-6;
+opts.SolveMethod = "regularized";
 opts.GradMode = "cached";
 opts.GradBackend = "optimized";
 opts.TolGrad = 1e-8;

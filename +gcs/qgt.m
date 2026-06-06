@@ -7,6 +7,7 @@ end
 opts = gcs.private.mergeOptions(gcs.private.defaultQGTOptions(), opts);
 metricMode = lower(string(opts.Metric));
 returnAs = lower(string(opts.ReturnAs));
+solveMethod = normalizeSolveMethod(opts.SolveMethod);
 
 if isempty(opts.Cache)
     cache = gcs.private.precomputeCore(params);
@@ -57,6 +58,7 @@ switch metricMode
         metricStruct = struct( ...
             "Metric", metricMode, ...
             "Damping", opts.Damping, ...
+            "SolveMethod", solveMethod, ...
             "pairs", pairData.pairs, ...
             "xDiag", xDiag, ...
             "yDiag", yDiag, ...
@@ -69,6 +71,7 @@ switch metricMode
         metricStruct = struct( ...
             "Metric", metricMode, ...
             "Damping", opts.Damping, ...
+            "SolveMethod", solveMethod, ...
             "pairs", pairData.pairs, ...
             "xBlock", xBlock, ...
             "yBlock", yBlock, ...
@@ -85,6 +88,7 @@ switch metricMode
         metricStruct = struct( ...
             "Metric", metricMode, ...
             "Damping", opts.Damping, ...
+            "SolveMethod", solveMethod, ...
             "pairs", pairData.pairs, ...
             "xBlock", xBlock, ...
             "yBlock", yBlock, ...
@@ -119,6 +123,14 @@ switch returnAs
     otherwise
         error("gcs:qgt:UnknownReturnAs", ...
             "Unknown ReturnAs value '%s'.", opts.ReturnAs);
+end
+end
+
+function solveMethod = normalizeSolveMethod(value)
+solveMethod = lower(string(value));
+if solveMethod ~= "regularized" && solveMethod ~= "pinv"
+    error("gcs:qgt:UnknownSolveMethod", ...
+        "Unknown SolveMethod '%s'. Use 'regularized' or 'pinv'.", char(string(value)));
 end
 end
 
@@ -454,35 +466,49 @@ end
 function step = solveDiag(metricStruct, gradInput)
 if isstruct(gradInput)
     gradVec = [gradInput.x(:); gradInput.y(:); gcs.private.packUpperTriangle(gradInput.M, numel(gradInput.x))];
-    diagVec = [metricStruct.xDiag; metricStruct.yDiag; metricStruct.MDiag] + metricStruct.Damping;
-    stepVec = -gradVec ./ diagVec;
+    diagVec = [metricStruct.xDiag; metricStruct.yDiag; metricStruct.MDiag];
+    if metricStruct.SolveMethod == "pinv"
+        stepVec = -pinv(diag(diagVec)) * gradVec;
+    else
+        stepVec = -gradVec ./ (diagVec + metricStruct.Damping);
+    end
     step = gcs.unpackParams(stepVec, numel(gradInput.x));
     step.M = gcs.private.enforceSymmetricZeroDiag(step.M);
 else
-    diagVec = [metricStruct.xDiag; metricStruct.yDiag; metricStruct.MDiag] + metricStruct.Damping;
-    step = -gradInput(:) ./ diagVec;
+    diagVec = [metricStruct.xDiag; metricStruct.yDiag; metricStruct.MDiag];
+    if metricStruct.SolveMethod == "pinv"
+        step = -pinv(diag(diagVec)) * gradInput(:);
+    else
+        step = -gradInput(:) ./ (diagVec + metricStruct.Damping);
+    end
 end
 end
 
 function step = solveBlockdiag(metricStruct, gradInput, N)
-xMat = metricStruct.xBlock + metricStruct.Damping * eye(size(metricStruct.xBlock));
-yMat = metricStruct.yBlock + metricStruct.Damping * eye(size(metricStruct.yBlock));
-MMat = metricStruct.MBlock + metricStruct.Damping * speye(size(metricStruct.MBlock));
+if metricStruct.SolveMethod == "pinv"
+    xMat = metricStruct.xBlock;
+    yMat = metricStruct.yBlock;
+    MMat = metricStruct.MBlock;
+else
+    xMat = metricStruct.xBlock + metricStruct.Damping * eye(size(metricStruct.xBlock));
+    yMat = metricStruct.yBlock + metricStruct.Damping * eye(size(metricStruct.yBlock));
+    MMat = metricStruct.MBlock + metricStruct.Damping * speye(size(metricStruct.MBlock));
+end
 
 if isstruct(gradInput)
     gM = gcs.private.packUpperTriangle(gradInput.M, N);
-    stepX = -(xMat \ gradInput.x(:));
-    stepY = -(yMat \ gradInput.y(:));
-    stepM = -(MMat \ gM);
+    stepX = solveMetricSystem(xMat, gradInput.x(:), metricStruct.SolveMethod);
+    stepY = solveMetricSystem(yMat, gradInput.y(:), metricStruct.SolveMethod);
+    stepM = solveMetricSystem(MMat, gM, metricStruct.SolveMethod);
     step = struct("x", stepX, "y", reshape(stepY, [N, 3]), "M", gcs.private.unpackUpperTriangle(stepM, N));
     step.M = gcs.private.enforceSymmetricZeroDiag(step.M);
 else
     xCount = N;
     yCount = 3 * N;
     g = gradInput(:);
-    stepX = -(xMat \ g(1:xCount));
-    stepY = -(yMat \ g(xCount + (1:yCount)));
-    stepM = -(MMat \ g((xCount + yCount + 1):end));
+    stepX = solveMetricSystem(xMat, g(1:xCount), metricStruct.SolveMethod);
+    stepY = solveMetricSystem(yMat, g(xCount + (1:yCount)), metricStruct.SolveMethod);
+    stepM = solveMetricSystem(MMat, g((xCount + yCount + 1):end), metricStruct.SolveMethod);
     step = [stepX; stepY; stepM];
 end
 end
@@ -509,14 +535,26 @@ metric(mIdx, yIdx) = metricStruct.yMBlock.';
 end
 
 function step = solveFull(metricStruct, gradInput, N)
-fullMetric = assembleFullMetric(metricStruct, N, metricStruct.Damping);
+if metricStruct.SolveMethod == "pinv"
+    fullMetric = assembleFullMetric(metricStruct, N, 0);
+else
+    fullMetric = assembleFullMetric(metricStruct, N, metricStruct.Damping);
+end
 
 if isstruct(gradInput)
     gradVec = [gradInput.x(:); gradInput.y(:); gcs.private.packUpperTriangle(gradInput.M, N)];
-    stepVec = -(fullMetric \ gradVec);
+    stepVec = solveMetricSystem(fullMetric, gradVec, metricStruct.SolveMethod);
     step = gcs.unpackParams(stepVec, N);
     step.M = gcs.private.enforceSymmetricZeroDiag(step.M);
 else
-    step = -(fullMetric \ gradInput(:));
+    step = solveMetricSystem(fullMetric, gradInput(:), metricStruct.SolveMethod);
+end
+end
+
+function stepVec = solveMetricSystem(metric, gradVec, solveMethod)
+if solveMethod == "pinv"
+    stepVec = -pinv(full(metric)) * gradVec;
+else
+    stepVec = -(metric \ gradVec);
 end
 end

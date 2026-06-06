@@ -5,6 +5,7 @@ if nargin < 3
     opts = struct();
 end
 opts = gcs.private.mergeOptions(defaultSuperpositionOptimizeOptions(), opts);
+lineSearchObjective = normalizeLineSearchObjective(opts.lineSearchObjective);
 hotStop = createHotStopController(opts);
 hotStopCleanup = onCleanup(@() cleanupHotStopController(hotStop));
 
@@ -22,22 +23,52 @@ stepNormHist = nan(opts.nOuter, 1);
 gradNormHist = nan(opts.nOuter, 1);
 ampEnergyHist = nan(opts.nOuter, 1);
 iterTimeHist = nan(opts.nOuter, 1);
+lineSearchEigenSolveHist = nan(opts.nOuter, 1);
+amplitudeSolveCountHist = nan(opts.nOuter, 1);
 
 exitFlag = "maxOuter";
 message = "Maximum outer iterations reached.";
 prevEnergy = nan;
 hotStopRequested = false;
+coefficientsProfiledForCurrentQ = false;
 
 for outer = 1:opts.nOuter
     iterTimer = tic;
     currentBarrierKappa = barrierKappaForOuter(opts, outer);
+    totalStep = 0;
+    lastGradNorm = nan;
+    lineSearchEigenSolves = 0;
     [objective, E, cache] = gcs.superpositionObjective(params, H, struct( ...
         "BarrierKappa", currentBarrierKappa, ...
         "GramTolerance", opts.gramTolerance));
+    if lineSearchObjective == "profiledc"
+        if ~coefficientsProfiledForCurrentQ
+            currentEval = evaluateLineSearchObjective(params, H, cache, ...
+                lineSearchObjective, currentBarrierKappa, opts.gramTolerance);
+            lineSearchEigenSolves = lineSearchEigenSolves + currentEval.info.eigSolves;
+            if ~currentEval.ok
+                exitFlag = "lineSearchFailed";
+                message = "Profiled line-search objective could not be evaluated at the current nonlinear parameters.";
+                energyHist(outer) = E;
+                objectiveHist(outer) = objective;
+                stepNormHist(outer) = totalStep;
+                gradNormHist(outer) = lastGradNorm;
+                iterTimeHist(outer) = toc(iterTimer);
+                lineSearchEigenSolveHist(outer) = lineSearchEigenSolves;
+                amplitudeSolveCountHist(outer) = 0;
+                break;
+            end
+            params = currentEval.params;
+            objective = currentEval.objective;
+            cache = currentEval.cache;
+            E = currentEval.energy;
+            coefficientsProfiledForCurrentQ = true;
+        else
+            objective = profiledObjectiveValue(E, cache.S, currentBarrierKappa, opts.gramTolerance);
+        end
+    end
     energyHist(outer) = E;
     objectiveHist(outer) = objective;
-    totalStep = 0;
-    lastGradNorm = nan;
 
     for inner = 1:opts.nNG
         [grad, E, cache] = gcs.superpositionGradient(params, H, struct( ...
@@ -52,6 +83,7 @@ for outer = 1:opts.nOuter
         solver = gcs.superpositionQGT(params, struct( ...
             "Metric", opts.metricMode, ...
             "Damping", opts.metricRegularization, ...
+            "SolveMethod", opts.metricSolveMethod, ...
             "ReturnAs", "solver", ...
             "Cache", cache));
         direction = solver(grad);
@@ -62,20 +94,47 @@ for outer = 1:opts.nOuter
         bestParams = params;
         bestObjective = objective;
         bestCache = cache;
+        bestEnergy = E;
+        bestLineSearchInfo = struct("fixedEnergy", E, "profiledEnergy", NaN, ...
+            "eigSolves", 0, "minGramEigenvalue", NaN);
         trials = 0;
+
+        referenceObjective = objective;
+        % The profiled-c line search tests E_*(q)=min_c E(q,c). The fixed-c
+        % gradient is a directional derivative of that profiled objective only
+        % when the current amplitudes are already the Rayleigh-Ritz optimum,
+        % which is the normal state after each accepted profiled step or outer
+        % amplitude update.
+        if opts.lineSearch && lineSearchObjective == "profiledc"
+            if coefficientsProfiledForCurrentQ
+                referenceObjective = objective;
+            else
+                currentEval = evaluateLineSearchObjective(params, H, cache, ...
+                    lineSearchObjective, currentBarrierKappa, opts.gramTolerance);
+                lineSearchEigenSolves = lineSearchEigenSolves + currentEval.info.eigSolves;
+                if ~currentEval.ok
+                    exitFlag = "lineSearchFailed";
+                    message = "Profiled line-search objective could not be evaluated at the current nonlinear parameters.";
+                    break;
+                end
+                referenceObjective = currentEval.objective;
+            end
+        end
+
         while true
             trials = trials + 1;
             candidate = applyNonlinearDirection(params, directionVec, stepScale);
-            [trialObjective, ~, trialCache, info] = gcs.superpositionObjective(candidate, H, struct( ...
-                "BarrierKappa", currentBarrierKappa, ...
-                "GramTolerance", opts.gramTolerance));
+            trialEval = evaluateLineSearchObjective(candidate, H, [], ...
+                lineSearchObjective, currentBarrierKappa, opts.gramTolerance);
+            lineSearchEigenSolves = lineSearchEigenSolves + trialEval.info.eigSolves;
 
-            gramOk = isGramPositive(trialCache.S, opts.gramTolerance) && info.gramIsPD;
-            if gramOk && (trialObjective <= objective || ~opts.lineSearch)
+            if trialEval.ok && (trialEval.objective <= referenceObjective || ~opts.lineSearch)
                 accepted = true;
-                bestParams = candidate;
-                bestObjective = trialObjective;
-                bestCache = trialCache;
+                bestParams = trialEval.params;
+                bestObjective = trialEval.objective;
+                bestCache = trialEval.cache;
+                bestEnergy = trialEval.energy;
+                bestLineSearchInfo = trialEval.info;
                 break;
             end
 
@@ -88,6 +147,11 @@ for outer = 1:opts.nOuter
         if ~accepted
             exitFlag = "lineSearchFailed";
             message = "Backtracking line search failed during nonlinear update.";
+            if opts.verbose
+                fprintf("outer=%4d  inner=%3d  step=rejected   ls=%s  E=% .12g  F=% .12g  |grad|=% .3e  eta=% .3e  trials=%d  eigSolves=%d  t=% .3fs\n", ...
+                    outer, inner, char(lineSearchObjective), E, objective, lastGradNorm, ...
+                    stepScale, trials, lineSearchEigenSolves, toc(iterTimer));
+            end
             break;
         end
 
@@ -96,12 +160,19 @@ for outer = 1:opts.nOuter
         params = bestParams;
         objective = bestObjective;
         cache = bestCache;
-        E = cache.energy;
+        E = bestEnergy;
+        coefficientsProfiledForCurrentQ = lineSearchObjective == "profiledc";
 
         if opts.verbose
             logdetS = gramLogdet(cache.S, opts.gramTolerance);
-            fprintf("outer=%4d  inner=%3d  step=nonlinear  E=% .12g  F=% .12g  logdetS=% .6e  |grad|=% .3e  |dq|=% .3e  eta=% .3e  trials=%d  t=% .3fs\n", ...
-                outer, inner, E, objective, logdetS, lastGradNorm, stepNorm, stepScale, trials, toc(iterTimer));
+            fprintf("outer=%4d  inner=%3d  step=nonlinear  ls=%s  E=% .12g  F=% .12g  logdetS=% .6e  |grad|=% .3e  |dq|=% .3e  eta=% .3e  trials=%d  eigSolves=%d  t=% .3fs\n", ...
+                outer, inner, char(lineSearchObjective), E, objective, logdetS, lastGradNorm, ...
+                stepNorm, stepScale, trials, bestLineSearchInfo.eigSolves, toc(iterTimer));
+            if lineSearchObjective == "profiledc"
+                fprintf("             fixedC_trial_E=% .12g  profiled_trial_E=% .12g  minEigS=% .3e\n", ...
+                    bestLineSearchInfo.fixedEnergy, bestLineSearchInfo.profiledEnergy, ...
+                    bestLineSearchInfo.minGramEigenvalue);
+            end
         end
 
         if checkHotStopRequested(hotStop, outer, inner, "afterNonlinear")
@@ -122,14 +193,47 @@ for outer = 1:opts.nOuter
         stepNormHist(outer) = totalStep;
         gradNormHist(outer) = lastGradNorm;
         iterTimeHist(outer) = toc(iterTimer);
+        lineSearchEigenSolveHist(outer) = lineSearchEigenSolves;
+        amplitudeSolveCountHist(outer) = 0;
         break;
     end
 
-    [Hmat, S, cache] = gcs.superpositionMatrices(params, H, struct("Cache", cache));
-    [cNew, ampEnergy] = gcs.solveSuperpositionAmplitudes(Hmat, S, struct( ...
-        "GramTolerance", opts.gramTolerance));
-    params.c = cNew;
-    [E, cache] = gcs.superpositionEnergy(params, H);
+    if lineSearchObjective == "profiledc"
+        ampEnergyHist(outer) = E;
+        energyHist(outer) = E;
+        objectiveHist(outer) = objective;
+        stepNormHist(outer) = totalStep;
+        gradNormHist(outer) = lastGradNorm;
+        iterTimeHist(outer) = toc(iterTimer);
+        lineSearchEigenSolveHist(outer) = lineSearchEigenSolves;
+        amplitudeSolveCountHist(outer) = 0;
+
+        if hotStopRequested
+            exitFlag = "hotStop";
+            message = "Hot-stop requested; returned after completing the current outer iteration.";
+            break;
+        end
+
+        if ~isnan(prevEnergy) && abs(E - prevEnergy) < opts.tolEnergy && totalStep < opts.tolStep
+            exitFlag = "converged";
+            message = "Energy change and nonlinear update norm reached tolerances.";
+            break;
+        end
+        prevEnergy = E;
+        continue;
+    end
+
+    if coefficientsProfiledForCurrentQ
+        ampEnergy = E;
+        amplitudeSolveCount = 0;
+    else
+        [Hmat, S, cache] = gcs.superpositionMatrices(params, H, struct("Cache", cache));
+        [cNew, ampEnergy] = gcs.solveSuperpositionAmplitudes(Hmat, S, struct( ...
+            "GramTolerance", opts.gramTolerance));
+        params.c = cNew;
+        [E, cache] = gcs.superpositionEnergy(params, H);
+        amplitudeSolveCount = 1;
+    end
     logdetS = gramLogdet(cache.S, opts.gramTolerance);
     linearObjective = E - currentBarrierKappa * logdetS;
 
@@ -139,10 +243,13 @@ for outer = 1:opts.nOuter
     stepNormHist(outer) = totalStep;
     gradNormHist(outer) = lastGradNorm;
     iterTimeHist(outer) = toc(iterTimer);
+    lineSearchEigenSolveHist(outer) = lineSearchEigenSolves;
+    amplitudeSolveCountHist(outer) = amplitudeSolveCount;
 
     if opts.verbose
-        fprintf("outer=%4d  inner=%3d  step=linear     E=% .12g  F=% .12g  logdetS=% .6e  Eamp=% .12g  |dq_total|=% .3e  t=% .3fs\n", ...
-            outer, 0, E, linearObjective, logdetS, ampEnergy, totalStep, iterTimeHist(outer));
+        fprintf("outer=%4d  inner=%3d  step=linear     ls=%s  E=% .12g  F=% .12g  logdetS=% .6e  Eamp=% .12g  |dq_total|=% .3e  ampSolves=%d  eigSolves=%d  t=% .3fs\n", ...
+            outer, 0, char(lineSearchObjective), E, linearObjective, logdetS, ampEnergy, ...
+            totalStep, amplitudeSolveCount, lineSearchEigenSolves, iterTimeHist(outer));
     end
 
     if hotStopRequested || checkHotStopRequested(hotStop, outer, 0, "afterLinear")
@@ -168,8 +275,11 @@ history = table( ...
     gradNormHist(used), ...
     stepNormHist(used), ...
     iterTimeHist(used), ...
+    lineSearchEigenSolveHist(used), ...
+    amplitudeSolveCountHist(used), ...
     'VariableNames', {'outer', 'energy', 'objective', 'amplitudeEnergy', ...
-    'gradNorm', 'stepNorm', 'iterTime'});
+    'gradNorm', 'stepNorm', 'iterTime', 'lineSearchEigenSolves', ...
+    'amplitudeSolveCount'});
 
 result = struct();
 result.params = params;
@@ -188,6 +298,8 @@ opts.nNG = 1;
 opts.eta = 0.1;
 opts.metricMode = "diag";
 opts.metricRegularization = 1e-6;
+opts.metricSolveMethod = "regularized";
+opts.lineSearchObjective = "fixedC";
 opts.gramTolerance = 1e-10;
 opts.eigTolerance = 1e-10;
 opts.lineSearch = true;
@@ -201,6 +313,119 @@ opts.verbose = true;
 opts.hotStop = false;
 opts.hotStopKey = "q";
 opts.hotStopPollFcn = [];
+end
+
+function mode = normalizeLineSearchObjective(value)
+mode = lower(string(value));
+if mode ~= "fixedc" && mode ~= "profiledc"
+    error("gcs:optimizeSuperposition:UnknownLineSearchObjective", ...
+        "lineSearchObjective must be 'fixedC' or 'profiledC'.");
+end
+end
+
+function eval = evaluateLineSearchObjective(params, H, cache, mode, barrierKappa, gramTolerance)
+eval = struct();
+eval.ok = false;
+eval.params = params;
+eval.cache = cache;
+eval.objective = inf;
+eval.energy = inf;
+eval.info = struct("fixedEnergy", NaN, "profiledEnergy", NaN, ...
+    "eigSolves", 0, "minGramEigenvalue", NaN, "gramIsPD", false, ...
+    "cholFlag", NaN, "logdetS", NaN, "error", []);
+
+switch mode
+    case "fixedc"
+        % Fixed-c line search: evaluate E(q_trial,c_current), plus the
+        % optional log-det barrier exactly as in the original implementation.
+        [F, E, trialCache, info] = gcs.superpositionObjective(params, H, struct( ...
+            "BarrierKappa", barrierKappa, ...
+            "GramTolerance", gramTolerance, ...
+            "Cache", cache));
+        gramOk = isGramPositive(trialCache.S, gramTolerance) && info.gramIsPD;
+        eval.ok = gramOk;
+        eval.params = params;
+        eval.cache = trialCache;
+        eval.objective = F;
+        eval.energy = E;
+        eval.info.fixedEnergy = E;
+        eval.info.profiledEnergy = NaN;
+        eval.info.eigSolves = 0;
+        eval.info.gramIsPD = gramOk;
+        eval.info.cholFlag = info.cholFlag;
+        eval.info.logdetS = info.logdetS;
+
+    case "profiledc"
+        % Profiled-c line search: evaluate E_*(q_trial)=min_c E(q_trial,c)
+        % by solving the same Rayleigh-Ritz generalized eigenproblem used by
+        % the alternating amplitude update.
+        try
+            [Hmat, S, trialCache] = gcs.superpositionMatrices(params, H, struct("Cache", cache));
+            fixedEnergy = fixedCoefficientEnergy(params.c, Hmat, S);
+            [cTrial, Etrial, ampInfo] = gcs.solveSuperpositionAmplitudes(Hmat, S, struct( ...
+                "GramTolerance", gramTolerance));
+        catch err
+            eval.info.eigSolves = 1;
+            eval.info.error = err;
+            if exist('trialCache', 'var') && isstruct(trialCache)
+                eval.cache = trialCache;
+            end
+            if exist('S', 'var')
+                eval.info.minGramEigenvalue = min(real(eig(full(0.5 * (S + S')))));
+            end
+            return;
+        end
+
+        logdetS = gramLogdet(S, gramTolerance);
+        if barrierKappa ~= 0 && ~isfinite(logdetS)
+            eval.info.eigSolves = 1;
+            eval.info.minGramEigenvalue = ampInfo.minGramEigenvalue;
+            eval.info.gramIsPD = false;
+            eval.info.cholFlag = ampInfo.cholFlag;
+            return;
+        end
+
+        profiledParams = params;
+        profiledParams.c = cTrial;
+        trialCache.params.c = cTrial;
+        trialCache.HBranch = Hmat;
+        trialCache.S = S;
+        trialCache.energy = Etrial;
+        trialCache.norm = real(cTrial' * S * cTrial);
+        trialCache.rayleighNumerator = cTrial' * Hmat * cTrial;
+
+        eval.ok = true;
+        eval.params = profiledParams;
+        eval.cache = trialCache;
+        eval.objective = Etrial - barrierKappa * logdetS;
+        eval.energy = Etrial;
+        eval.info.fixedEnergy = fixedEnergy;
+        eval.info.profiledEnergy = Etrial;
+        eval.info.eigSolves = 1;
+        eval.info.minGramEigenvalue = ampInfo.minGramEigenvalue;
+        eval.info.gramIsPD = ampInfo.success;
+        eval.info.cholFlag = ampInfo.cholFlag;
+        eval.info.logdetS = logdetS;
+end
+end
+
+function objective = profiledObjectiveValue(E, S, barrierKappa, gramTolerance)
+if barrierKappa == 0
+    objective = E;
+else
+    logdetS = gramLogdet(S, gramTolerance);
+    objective = E - barrierKappa * logdetS;
+end
+end
+
+function E = fixedCoefficientEnergy(c, Hmat, S)
+c = c(:);
+normVal = real(c' * S * c);
+if normVal <= 0 || ~isfinite(normVal)
+    E = NaN;
+else
+    E = real(c' * Hmat * c) / normVal;
+end
 end
 
 function hotStop = createHotStopController(opts)

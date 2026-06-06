@@ -205,6 +205,14 @@ function opts = setDefaultOpts(opts)
     opts = setIfMissing(opts, "InitialTheta", []);
     opts = setIfMissing(opts, "InitialA", []);
     opts = setIfMissing(opts, "InitialJ", []);
+
+    opts = setIfMissing(opts, "PairMoveProbJ1", 0.45);
+    opts = setIfMissing(opts, "PairMoveProbJ2", 0.45);
+    opts = setIfMissing(opts, "PairMoveProbRandom", 0.10);
+    pTot = opts.PairMoveProbJ1 + opts.PairMoveProbJ2 + opts.PairMoveProbRandom;
+    opts.PairMoveProbJ1 = opts.PairMoveProbJ1 / pTot;
+    opts.PairMoveProbJ2 = opts.PairMoveProbJ2 / pTot;
+    opts.PairMoveProbRandom = opts.PairMoveProbRandom / pTot;
 end
 
 function opts = setIfMissing(opts, name, value)
@@ -383,13 +391,14 @@ function stats = estimateMCMCStats(Hf, theta, N, pairI, pairJ, opts, buildDenseQ
     numParams = N + numPairs;
     ns = opts.NumSamples;
 
-    s = 2 * double(rand(N, 1) < 0.5) - 1;
+    s = initialZeroMagnetizationSpinConfig(N);
     b = a + J * s;
 
     % Burn-in.
     numBurnSteps = opts.BurnInSweeps * N;
     for t = 1:numBurnSteps
-        [s, b] = proposeSingleSpinFlip(s, b, J);
+        % [s, b] = proposePairSpinFlip(s, b, J);
+        [s, b, acc] = proposeJ1J2PairMove(s, b, J, opts.bondsJ1, opts.bondsJ2, opts);
     end
 
     O = zeros(ns, numParams);
@@ -404,7 +413,8 @@ function stats = estimateMCMCStats(Hf, theta, N, pairI, pairJ, opts, buildDenseQ
 
         for t = 1:numStepsBetween
             proposed = proposed + 1;
-            [s, b, acc] = proposeSingleSpinFlip(s, b, J);
+            % [s, b, acc] = proposePairSpinFlip(s, b, J);
+            [s, b, acc] = proposeJ1J2PairMove(s, b, J, opts.bondsJ1, opts.bondsJ2, opts);
             accepted = accepted + acc;
         end
 
@@ -574,4 +584,122 @@ function m = pauliMatrixElementRowCurrent(op, si)
             error("Unknown Pauli operator index.");
     end
 end
+
+function s = initialZeroMagnetizationSpinConfig(N)
+
+    if mod(N, 2) ~= 0
+        error("Zero magnetization requires an even number of spins.");
+    end
+
+    s = [-ones(N/2,1); ones(N/2,1)];
+    s = s(randperm(N));
+end
+
+function [s, b, accepted] = proposePairSpinFlip(s, b, J)
+
+    upSites = find(s == 1);
+    downSites = find(s == -1);
+
+    i = upSites(randi(numel(upSites)));
+    j = downSites(randi(numel(downSites)));
+
+    si = s(i);
+    sj = s(j);
+
+    % Both spins are flipped.
+    deltaLogPsi = -2 * si * b(i) ...
+                  -2 * sj * b(j) ...
+                  +4 * J(i,j) * si * sj;
+
+    logAcceptRatio = 2 * real(deltaLogPsi);
+
+    if log(rand) < min(0, logAcceptRatio)
+
+        s(i) = -si;
+        s(j) = -sj;
+
+        % Update b = a + J*s after flipping i and j.
+        b = b - 2 * si * J(:, i) ...
+              - 2 * sj * J(:, j);
+
+        accepted = 1;
+    else
+        accepted = 0;
+    end
+end
+
+function [s, b, accepted] = proposeJ1J2PairMove(s, b, Jvar, bondsJ1, bondsJ2, opts)
+
+    r = rand;
+
+    pJ1 = opts.PairMoveProbJ1;
+    pJ2 = opts.PairMoveProbJ2;
+
+    if r < pJ1
+        [i, j, valid] = chooseBondPair(s, bondsJ1);
+    elseif r < pJ1 + pJ2
+        [i, j, valid] = chooseBondPair(s, bondsJ2);
+    else
+        [i, j, valid] = chooseRandomOppositePair(s);
+    end
+
+    if ~valid
+        accepted = 0;
+        return;
+    end
+
+    si = s(i);
+    sj = s(j);
+
+    % Ratio psi(s') / psi(s) for flipping i and j.
+    deltaLogPsi = -2 * si * b(i) ...
+                  -2 * sj * b(j) ...
+                  +4 * Jvar(i,j) * si * sj;
+
+    logAcceptRatio = 2 * real(deltaLogPsi);
+
+    if log(rand) < min(0, logAcceptRatio)
+
+        s(i) = -si;
+        s(j) = -sj;
+
+        % Update b = a + Jvar*s.
+        b = b - 2 * si * Jvar(:, i) ...
+              - 2 * sj * Jvar(:, j);
+
+        accepted = 1;
+    else
+        accepted = 0;
+    end
+end
+
+function [i, j, valid] = chooseBondPair(s, bonds)
+
+    nb = size(bonds, 1);
+    e = randi(nb);
+
+    i = bonds(e, 1);
+    j = bonds(e, 2);
+
+    valid = (s(i) ~= s(j));
+end
+
+function [i, j, valid] = chooseRandomOppositePair(s)
+
+    upSites = find(s == 1);
+    downSites = find(s == -1);
+
+    if isempty(upSites) || isempty(downSites)
+        i = 1;
+        j = 1;
+        valid = false;
+        return;
+    end
+
+    i = upSites(randi(numel(upSites)));
+    j = downSites(randi(numel(downSites)));
+
+    valid = true;
+end
+
 

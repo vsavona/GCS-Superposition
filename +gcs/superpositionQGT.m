@@ -9,8 +9,10 @@ end
 opts = gcs.private.mergeOptions(struct( ...
     "Metric", "diag", ...
     "Damping", 0, ...
+    "SolveMethod", "regularized", ...
     "ReturnAs", "struct", ...
     "Cache", []), opts);
+solveMethod = normalizeSolveMethod(opts.SolveMethod);
 
 if isempty(opts.Cache)
     cache = gcs.private.precomputeSuperpositionCore(params);
@@ -118,6 +120,7 @@ end
 metricStruct = struct();
 metricStruct.Metric = metricMode;
 metricStruct.Damping = opts.Damping;
+metricStruct.SolveMethod = solveMethod;
 metricStruct.matrix = sparse(G);
 metricStruct.descriptors = descs;
 metricStruct.B = B;
@@ -134,6 +137,14 @@ switch lower(string(opts.ReturnAs))
     otherwise
         error("gcs:superpositionQGT:UnknownReturnAs", ...
             "Unknown ReturnAs value '%s'.", opts.ReturnAs);
+end
+end
+
+function solveMethod = normalizeSolveMethod(value)
+solveMethod = lower(string(value));
+if solveMethod ~= "regularized" && solveMethod ~= "pinv"
+    error("gcs:superpositionQGT:UnknownSolveMethod", ...
+        "Unknown SolveMethod '%s'. Use 'regularized' or 'pinv'.", char(string(value)));
 end
 end
 
@@ -839,8 +850,13 @@ gradVec = gcs.packSuperpositionParams(struct( ...
     "c", cache.params.c, ...
     "y", gradInput.y, ...
     "M", gradInput.M));
-G = full(metricStruct.matrix) + metricStruct.Damping * eye(size(metricStruct.matrix, 1));
-stepVec = -(G \ gradVec);
+G = full(metricStruct.matrix);
+if metricStruct.SolveMethod == "pinv"
+    stepVec = -pinv(G) * gradVec;
+else
+    G = G + metricStruct.Damping * eye(size(G, 1));
+    stepVec = -(G \ gradVec);
+end
 step = gcs.unpackSuperpositionParams(stepVec, cache.params);
 step.c = zeros(size(cache.params.c));
 end
